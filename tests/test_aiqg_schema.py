@@ -332,3 +332,87 @@ def test_uuid_guard_regex():
     assert rx.match('8F29197C-818B-4B69-BF59-200F5C3228F5')
     for bad in ('', 'tok-1', '8f29197c818b4b69bf59200f5c3228f5', "x'; drop table t; --"):
         assert not rx.match(bad), bad
+
+
+CACHE_COLUMNS = ('cache_state', 'cache_key_hash',
+                 'cache_saved_prompt_tokens', 'cache_saved_completion_tokens',
+                 'cache_saved_cost_usd', 'cache_similarity', 'cache_threshold')
+
+
+def test_response_data_has_cache_fields():
+    """Response-cache fields (AIQG-116), top-level on data.
+
+    Migration 004 gives each a column. from_json() returns NULL for a field
+    absent from the schema instead of failing, so a missing or renamed field
+    would silently NULL the column -- the names are pinned.
+    """
+    for name in CACHE_COLUMNS:
+        f = _field(RESPONSE_DATA, name)
+        assert f.nullable
+
+
+def test_production_semantic_hit_cache_fields_are_typed():
+    """Cache fields of a real gateway semantic_hit (shape of tas-llm-router
+    pkg/aiqg/events/event.go, values from aiqg.event_metrics raw, 2026-11-30).
+
+    A hit carries no token_accounting at all (the vendor was not called), so
+    the saving lives only in these top-level fields.
+    """
+    data = {
+        "cache_state": "semantic_hit",
+        "cache_key_hash": "9f2c51d0a4b7e3c8",
+        "cache_saved_prompt_tokens": 412,
+        "cache_saved_completion_tokens": 188,
+        "cache_saved_cost_usd": 0.004056,
+        "cache_similarity": 0.9731,
+        "cache_threshold": 0.95,
+    }
+    typed = {f.name: f.dataType.typeName() for f in RESPONSE_DATA.fields}
+    want = {"cache_state": "string", "cache_key_hash": "string",
+            "cache_saved_prompt_tokens": "integer", "cache_saved_completion_tokens": "integer",
+            "cache_saved_cost_usd": "double", "cache_similarity": "double", "cache_threshold": "double"}
+    for k in data:
+        assert typed.get(k) == want[k], f"data.{k}: schema {typed.get(k)}, want {want[k]}"
+
+
+def test_aggregator_upsert_lists_every_response_cache_column():
+    """Each cache column appears as a projection alias and in both halves of
+    the upsert, and the INSERT and SELECT lists stay the same length (a
+    mismatch fails every batch at runtime, not at import)."""
+    import re
+    src = _aiqg_main_source()
+    for col in CACHE_COLUMNS:
+        assert f'F.col("ce.data.{col}").alias("{col}")' in src, col
+        assert len(re.findall(rf'\b{col}\b', src)) >= 4, f"{col} not in both upsert lists"
+    sql = src.split('INSERT INTO aiqg.event_metrics (')[1]
+    insert_cols = sql.split(')')[0]
+    select_cols = sql.split('SELECT')[1].split('FROM {staging_table}')[0]
+    n_insert = len([c for c in insert_cols.split(',') if c.strip()])
+    # The SELECT ends with expressions (CASE ... END, NULLIF(...)); count the
+    # top-level commas instead of names.
+    depth, n_select = 0, 1
+    for ch in re.sub(r'--[^\n]*', '', select_cols):
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            n_select += 1
+    assert n_insert == n_select, f"INSERT names {n_insert} columns, SELECT yields {n_select}"
+
+
+def test_migration_004_matches_aether_shared_011_column_list():
+    """004 and aether-shared 011 add the same columns with the same types.
+
+    The aether-shared copy is checked only when that repo is checked out
+    alongside this one (the TAS layout); otherwise just 004 is parsed.
+    """
+    import re
+    here = os.path.join(os.path.dirname(__file__), '..', 'migrations', '004_cache_state_columns.sql')
+    cols = dict(re.findall(r'ADD COLUMN IF NOT EXISTS (\w+)\s+([A-Z ]+?)[,;]?\n', open(here).read()))
+    assert set(cols) == set(CACHE_COLUMNS), cols
+    other = os.path.join(os.path.dirname(__file__), '..', '..', 'aether-shared', 'k8s-shared-infrastructure',
+                         'timescaledb-migrations', '011_event_metrics_cache_1h.sql')
+    if os.path.exists(other):
+        theirs = dict(re.findall(r'ADD COLUMN IF NOT EXISTS (cache_\w+)\s+([A-Z ]+?)[,;]?\n', open(other).read()))
+        assert {k: v.strip() for k, v in theirs.items()} == {k: v.strip() for k, v in cols.items()}

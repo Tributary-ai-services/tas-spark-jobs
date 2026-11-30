@@ -192,6 +192,17 @@ def parse_response_envelopes(kafka_df: DataFrame) -> DataFrame:
                 .alias("genuine_post_model_waste_usd"),
             F.col("ce.data.token_accounting.context_efficiency_ratio")
                 .alias("context_efficiency_ratio"),
+            # Response cache (AIQG-116, migration 004). Top-level on data.
+            # NULL cache_state = the cache did not participate; the
+            # dashboard's caching report and event_metrics_cache_1h read
+            # these columns instead of parsing raw on every row.
+            F.col("ce.data.cache_state").alias("cache_state"),
+            F.col("ce.data.cache_key_hash").alias("cache_key_hash"),
+            F.col("ce.data.cache_saved_prompt_tokens").alias("cache_saved_prompt_tokens"),
+            F.col("ce.data.cache_saved_completion_tokens").alias("cache_saved_completion_tokens"),
+            F.col("ce.data.cache_saved_cost_usd").alias("cache_saved_cost_usd"),
+            F.col("ce.data.cache_similarity").alias("cache_similarity"),
+            F.col("ce.data.cache_threshold").alias("cache_threshold"),
             F.col("ce.data.assurance.inbound_count").alias("assurance_inbound_count"),
             F.col("ce.data.assurance.outbound_count").alias("assurance_outbound_count"),
             F.col("ce.data.assurance.nist_secure_resilient").alias("nist_secure_resilient"),
@@ -313,6 +324,9 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
                     induced_output_waste_estimated_usd,
                     genuine_post_model_waste_usd,
                     context_efficiency_ratio,
+                    cache_state, cache_key_hash,
+                    cache_saved_prompt_tokens, cache_saved_completion_tokens,
+                    cache_saved_cost_usd, cache_similarity, cache_threshold,
                     assurance_inbound_count, assurance_outbound_count,
                     nist_secure_resilient, nist_privacy_enhanced,
                     nist_valid_reliable, nist_safe,
@@ -346,6 +360,9 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
                     induced_output_waste_estimated_usd,
                     genuine_post_model_waste_usd,
                     context_efficiency_ratio,
+                    cache_state, cache_key_hash,
+                    cache_saved_prompt_tokens, cache_saved_completion_tokens,
+                    cache_saved_cost_usd, cache_similarity, cache_threshold,
                     assurance_inbound_count, assurance_outbound_count,
                     nist_secure_resilient, nist_privacy_enhanced,
                     nist_valid_reliable, nist_safe,

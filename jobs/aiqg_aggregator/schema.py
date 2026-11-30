@@ -139,6 +139,19 @@ RESPONSE_DATA = StructType([
     # this request; powers the per-variant /results rollup.
     StructField("experiment_id", StringType(), True),
     StructField("experiment_variant", StringType(), True),
+    # Response cache (C1 exact / C4 semantic; AIQG-116) -- tas-llm-router
+    # pkg/aiqg/events/event.go. Top-level on data, not inside
+    # token_accounting, and every field is `omitempty`: cache_state is absent
+    # when the cache did not participate, cache_saved_* are absent on a miss
+    # or bypass, and cache_similarity / cache_threshold are present only on a
+    # semantic_hit. Columns from migration 004.
+    StructField("cache_state", StringType(), True),
+    StructField("cache_key_hash", StringType(), True),
+    StructField("cache_saved_prompt_tokens", IntegerType(), True),
+    StructField("cache_saved_completion_tokens", IntegerType(), True),
+    StructField("cache_saved_cost_usd", DoubleType(), True),
+    StructField("cache_similarity", DoubleType(), True),
+    StructField("cache_threshold", DoubleType(), True),
     StructField("event_timestamps", EVENT_TIMESTAMPS, True),
     StructField("token_accounting", TOKEN_ACCOUNTING, True),
     StructField("assurance", ASSURANCE, True),
