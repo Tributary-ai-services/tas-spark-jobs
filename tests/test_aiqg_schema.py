@@ -416,3 +416,31 @@ def test_migration_004_matches_aether_shared_011_column_list():
     if os.path.exists(other):
         theirs = dict(re.findall(r'ADD COLUMN IF NOT EXISTS (cache_\w+)\s+([A-Z ]+?)[,;]?\n', open(other).read()))
         assert {k: v.strip() for k, v in theirs.items()} == {k: v.strip() for k, v in cols.items()}
+
+
+SIMULATED_DEFINITION = "COALESCE(raw::jsonb->'data'->>'simulated', '') = 'true'"
+
+
+def test_aggregator_upsert_writes_simulated_from_raw():
+    """The upsert names `simulated` last in the INSERT list and computes it
+    from raw with the definition the backfill and the readers use
+    (migration 005). The column-count test above keeps the lists aligned."""
+    src = _aiqg_main_source()
+    sql = src.split('INSERT INTO aiqg.event_metrics (')[1]
+    insert_cols = [c.strip() for c in sql.split(')')[0].split(',') if c.strip()]
+    assert insert_cols[-1] == 'simulated', insert_cols[-3:]
+    select_part = sql.split('SELECT')[1].split('FROM {staging_table}')[0]
+    assert select_part.rstrip().endswith(SIMULATED_DEFINITION), select_part[-200:]
+
+
+def test_migration_005_matches_aether_shared_015():
+    """005 and aether-shared 015 add event_metrics.simulated identically."""
+    import re
+    pat = r'ALTER TABLE aiqg\.event_metrics\s+ADD COLUMN IF NOT EXISTS simulated ([^;]+);'
+    here = os.path.join(os.path.dirname(__file__), '..', 'migrations', '005_simulated_column.sql')
+    mine = re.findall(pat, open(here).read())
+    assert mine == ['BOOLEAN NOT NULL DEFAULT false'], mine
+    other = os.path.join(os.path.dirname(__file__), '..', '..', 'aether-shared', 'k8s-shared-infrastructure',
+                         'timescaledb-migrations', '015_event_simulated_column.sql')
+    if os.path.exists(other):
+        assert re.findall(pat, open(other).read()) == mine
