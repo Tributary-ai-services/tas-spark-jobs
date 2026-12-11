@@ -336,7 +336,7 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
                     step_id, parent_step_id, flow_step_seq,
                     agent_declared, agent_inferred, agent_drift, drift_source,
                     token_id, owner_sub,
-                    tags, raw
+                    tags, raw, simulated
                 )
                 SELECT
                     time, tenant_id, aiqg_account_id, vendor, model, workflow, source_app,
@@ -376,7 +376,15 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
                     -- failing the whole batch on a bad cast.
                     CASE WHEN token_id ~* '{UUID_RE}' THEN token_id::uuid END,
                     NULLIF(owner_sub, ''),
-                    NULLIF(tags, '')::jsonb, raw::jsonb
+                    NULLIF(tags, '')::jsonb, raw::jsonb,
+                    -- Simulated traffic (migration 005). The expression is
+                    -- the definition itself, the same one the backfill and
+                    -- every pre-column reader used, applied to the same raw,
+                    -- so this writer cannot drift from it. The gateway never
+                    -- stamps data.simulated today, so this is false on every
+                    -- event Spark sees; it is computed rather than defaulted
+                    -- so that stays true if that ever changes.
+                    COALESCE(raw::jsonb->'data'->>'simulated', '') = 'true'
                 FROM {staging_table}
                 ON CONFLICT (time, tenant_id, response_event_id) DO NOTHING;
             """)
