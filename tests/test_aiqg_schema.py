@@ -386,7 +386,7 @@ def test_aggregator_upsert_lists_every_response_cache_column():
         assert len(re.findall(rf'\b{col}\b', src)) >= 4, f"{col} not in both upsert lists"
     sql = src.split('INSERT INTO aiqg.event_metrics (')[1]
     insert_cols = sql.split(')')[0]
-    select_cols = sql.split('SELECT')[1].split('FROM {staging_table}')[0]
+    select_cols = sql.split('SELECT', 1)[1].split('FROM {staging_table}')[0]
     n_insert = len([c for c in insert_cols.split(',') if c.strip()])
     # The SELECT ends with expressions (CASE ... END, NULLIF(...)); count the
     # top-level commas instead of names.
@@ -422,15 +422,67 @@ SIMULATED_DEFINITION = "COALESCE(raw::jsonb->'data'->>'simulated', '') = 'true'"
 
 
 def test_aggregator_upsert_writes_simulated_from_raw():
-    """The upsert names `simulated` last in the INSERT list and computes it
-    from raw with the definition the backfill and the readers use
+    """The upsert names `simulated` right after raw in the INSERT list and
+    computes it from raw with the definition the backfill and the readers use
     (migration 005). The column-count test above keeps the lists aligned."""
     src = _aiqg_main_source()
     sql = src.split('INSERT INTO aiqg.event_metrics (')[1]
     insert_cols = [c.strip() for c in sql.split(')')[0].split(',') if c.strip()]
-    assert insert_cols[-1] == 'simulated', insert_cols[-3:]
-    select_part = sql.split('SELECT')[1].split('FROM {staging_table}')[0]
-    assert select_part.rstrip().endswith(SIMULATED_DEFINITION), select_part[-200:]
+    assert insert_cols[insert_cols.index('raw') + 1] == 'simulated', insert_cols[-8:]
+    select_part = sql.split('SELECT', 1)[1].split('FROM {staging_table}')[0]
+    assert SIMULATED_DEFINITION + ',' in select_part, select_part[-600:]
+
+
+# Migration 006 / aether-shared 016: the column and its definition over
+# d = raw->'data', exactly as 016's header and backfill state them.
+RAW_FLAG_DEFINITIONS = [
+    ('synthetic', "COALESCE(x.d->>'synthetic', '') = 'true'"),
+    ('tools_declared', "COALESCE(x.d->>'tools_declared', '') = 'true'"),
+    ('schema_requested', "COALESCE(x.d->>'schema_requested', '') = 'true'"),
+    ('locale', "NULLIF(BTRIM(COALESCE(NULLIF(x.d->>'target_locale', ''), NULLIF(x.d->'labels'->>'target_locale', ''), "
+               "x.d->'labels'->>'locale')), '')"),
+    ('locale_tier', "x.d->>'locale_tier'"),
+    ('pack', "x.d->>'pack'"),
+]
+
+
+def test_aggregator_upsert_writes_raw_flag_columns_from_raw():
+    """The six 006 columns end the INSERT list, in order, and the SELECT ends
+    with their definitions, in the same order, over raw parsed once."""
+    src = _aiqg_main_source()
+    sql = src.split('INSERT INTO aiqg.event_metrics (')[1]
+    insert_cols = [c.strip() for c in sql.split(')')[0].split(',') if c.strip()]
+    assert insert_cols[-6:] == [c for c, _ in RAW_FLAG_DEFINITIONS], insert_cols[-6:]
+    select_part = sql.split('SELECT', 1)[1].split('FROM {staging_table}')[0]
+    lines = [l.strip().rstrip(',') for l in select_part.strip().splitlines() if l.strip() and not l.strip().startswith('--')]
+    assert lines[-6:] == [d for _, d in RAW_FLAG_DEFINITIONS], lines[-6:]
+    assert "CROSS JOIN LATERAL (SELECT raw::jsonb->'data' AS d) x" in sql
+
+
+def test_raw_flag_definitions_match_aether_shared_016_backfill():
+    """Each definition is the one aether-shared's 016 backfill writes and
+    verifies (whitespace-insensitive), when that checkout is alongside."""
+    import re
+    other = os.path.join(os.path.dirname(__file__), '..', '..', 'aether-shared', 'k8s-shared-infrastructure',
+                         'timescaledb-migrations', 'backfill', '016_raw_flag_backfill.sql')
+    if not os.path.exists(other):
+        return
+    theirs = re.sub(r'\s+', ' ', open(other).read())
+    for col, d in RAW_FLAG_DEFINITIONS:
+        assert re.sub(r'\s+', ' ', d) in theirs, col
+
+
+def test_migration_006_matches_aether_shared_016():
+    """006 and aether-shared 016 add the same six columns identically."""
+    import re
+    pat = r'ADD COLUMN IF NOT EXISTS (\w+)\s+([A-Z ]+?(?: DEFAULT false)?)[,;]'
+    here = os.path.join(os.path.dirname(__file__), '..', 'migrations', '006_raw_flag_columns.sql')
+    mine = re.findall(pat, open(here).read())
+    assert [c for c, _ in mine] == [c for c, _ in RAW_FLAG_DEFINITIONS], mine
+    other = os.path.join(os.path.dirname(__file__), '..', '..', 'aether-shared', 'k8s-shared-infrastructure',
+                         'timescaledb-migrations', '016_event_raw_flag_columns.sql')
+    if os.path.exists(other):
+        assert re.findall(pat, open(other).read()) == mine
 
 
 def test_migration_005_matches_aether_shared_015():

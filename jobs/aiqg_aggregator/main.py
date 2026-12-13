@@ -336,7 +336,9 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
                     step_id, parent_step_id, flow_step_seq,
                     agent_declared, agent_inferred, agent_drift, drift_source,
                     token_id, owner_sub,
-                    tags, raw, simulated
+                    tags, raw, simulated,
+                    synthetic, tools_declared, schema_requested,
+                    locale, locale_tier, pack
                 )
                 SELECT
                     time, tenant_id, aiqg_account_id, vendor, model, workflow, source_app,
@@ -384,8 +386,19 @@ def write_batch(batch_df: DataFrame, batch_id: int) -> None:
                     -- stamps data.simulated today, so this is false on every
                     -- event Spark sees; it is computed rather than defaulted
                     -- so that stays true if that ever changes.
-                    COALESCE(raw::jsonb->'data'->>'simulated', '') = 'true'
+                    COALESCE(raw::jsonb->'data'->>'simulated', '') = 'true',
+                    -- The raw.data fields the Model selection Lab reads on
+                    -- every row (migration 006). Each expression is the
+                    -- definition aether-shared 016 states and its backfill
+                    -- verifies, applied to the same raw, parsed once (x.d).
+                    COALESCE(x.d->>'synthetic', '') = 'true',
+                    COALESCE(x.d->>'tools_declared', '') = 'true',
+                    COALESCE(x.d->>'schema_requested', '') = 'true',
+                    NULLIF(BTRIM(COALESCE(NULLIF(x.d->>'target_locale', ''), NULLIF(x.d->'labels'->>'target_locale', ''), x.d->'labels'->>'locale')), ''),
+                    x.d->>'locale_tier',
+                    x.d->>'pack'
                 FROM {staging_table}
+                CROSS JOIN LATERAL (SELECT raw::jsonb->'data' AS d) x
                 ON CONFLICT (time, tenant_id, response_event_id) DO NOTHING;
             """)
             cur.execute(f"DROP TABLE IF EXISTS {staging_table};")
